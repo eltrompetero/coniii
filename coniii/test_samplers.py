@@ -29,9 +29,10 @@ import numpy as np
 import multiprocess as mp
 import pytest
 import time
+import warnings
+from itertools import combinations
 
 from .samplers import *
-from . import samplers as samplers_module
 from .utils import define_ising_helper_functions, define_potts_helper_functions
 
 n = 5
@@ -228,11 +229,11 @@ def test_ParallelTempering():
     assert np.abs(exact - emp).mean() < 0.03, np.abs(exact - emp)
 
 
-def _continuation_check(sampler):
+def _continuation_check(sampler, method="generate_sample"):
     """A serial call continues the chain from the previous call's final state, whatever
     the sample sizes."""
     last = sampler.sample[-1].copy()
-    sampler.generate_sample(3, n_iters=0, burn_in=0)
+    getattr(sampler, method)(3, n_iters=0, burn_in=0)
     assert np.array_equal(sampler.sample, np.tile(last, (3, 1)))
 
 
@@ -240,12 +241,11 @@ def test_serial_continuation_py():
     """Same for the pure-Python serial path."""
     rng = np.random.RandomState(0)
     for sampler in (Metropolis(n, rng.normal(size=n+n*(n-1)//2, scale=.3),
-                               calc_e=define_ising_helper_functions()[0], boost=False,
-                               iprint=False),
+                               calc_e=define_ising_helper_functions()[0], iprint=False),
                     Potts3(n, rng.normal(size=3*n+n*(n-1)//2, scale=.3),
-                           calc_e=define_potts_helper_functions(3)[0], boost=False)):
-        sampler.generate_sample(20, n_iters=10)
-        _continuation_check(sampler)
+                           calc_e=define_potts_helper_functions(3)[0])):
+        sampler.generate_sample_py(20, n_iters=10)
+        _continuation_check(sampler, "generate_sample_py")
 
 
 def _energy_history_checks(sampler, theta, calc_e, n_iters):
@@ -293,10 +293,9 @@ def _parallel_checks(make_sampler, theta, calc_e):
     assert np.array_equal(c.sample, d.sample)
 
 
-def test_Metropolis_njit(monkeypatch):
-    """Without the C++ extension, pairwise models use the nopython samplers with the
-    same arguments and attributes as the pure-Python path."""
-    monkeypatch.setattr(samplers_module, "IMPORTED_SAMPLERS_EXT", False)
+def test_Metropolis_njit():
+    """Pairwise models use the nopython samplers with the same arguments and attributes
+    as the pure-Python path."""
     theta = np.random.RandomState(0).normal(size=n+n*(n-1)//2, scale=.3)
     calc_e = define_ising_helper_functions()[0]
 
@@ -334,9 +333,8 @@ def test_Metropolis_njit(monkeypatch):
     assert sample_ising(theta, 100, seed=0).shape == (100, n)
 
 
-def test_Potts3_njit(monkeypatch):
+def test_Potts3_njit():
     """Potts3 counterpart of test_Metropolis_njit."""
-    monkeypatch.setattr(samplers_module, "IMPORTED_SAMPLERS_EXT", False)
     theta = np.random.RandomState(0).normal(size=3*n+n*(n-1)//2, scale=.3)
     calc_e = define_potts_helper_functions(3)[0]
 
@@ -359,10 +357,9 @@ def test_Potts3_njit(monkeypatch):
                      theta, calc_e)
 
 
-def test_models_njit(monkeypatch):
+def test_models_njit():
     """The solvers sample through Model.generate_sample; check it on the nopython path."""
     from .models import Ising, Potts3 as Potts3Model
-    monkeypatch.setattr(samplers_module, "IMPORTED_SAMPLERS_EXT", False)
 
     for model in (Ising(np.random.RandomState(0).normal(size=n+n*(n-1)//2, scale=.3),
                         rng=np.random.RandomState(0)),
@@ -373,6 +370,50 @@ def test_models_njit(monkeypatch):
         for parallel in (False, True):
             model.generate_sample(10, 10, parallel=parallel)
             assert model.sample.shape == (100, n)
+
+
+def test_boost_deprecated():
+    """boost only warns, and only when it is passed."""
+    ising_theta = np.random.RandomState(0).normal(size=n+n*(n-1)//2, scale=.3)
+    potts_theta = np.random.RandomState(0).normal(size=3*n+n*(n-1)//2, scale=.3)
+
+    for cls, theta, kw in ((Metropolis, ising_theta, {'iprint': False}),
+                           (Potts3, potts_theta, {})):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sampler = cls(n, theta, rng=np.random.RandomState(0), **kw)
+        sampler.generate_sample(100, n_iters=10)
+
+        for boost in (True, False):
+            with pytest.warns(FutureWarning, match="boost argument is deprecated"):
+                other = cls(n, theta, rng=np.random.RandomState(0), boost=boost, **kw)
+            other.generate_sample(100, n_iters=10)
+            assert np.array_equal(sampler.sample, other.sample)
+
+
+def test_Metropolis_custom_calc_e():
+    """Models that are not pairwise Ising are sampled with the given calc_e."""
+    # fields and one coupling between all spins
+    def calc_e(s, theta):
+        return -s.dot(theta[:n]) - theta[n]*s.prod(1)
+
+    theta = np.random.RandomState(0).normal(size=n+1, scale=.3)
+    sampler = Metropolis(n, theta, calc_e, rng=np.random.RandomState(0), iprint=False)
+    assert sampler.generate_sample.__name__ == "generate_sample_py"
+    assert sampler.generate_sample_parallel.__name__ == "generate_sample_parallel_py"
+    sampler.generate_sample(20, n_iters=10)
+    assert np.allclose(sampler.E, calc_e(sampler.sample, theta))
+
+    # fields and triplets: for n=5, as many parameters as the pairwise model, so the
+    # pure Python method must be called directly
+    triplets = np.array(list(combinations(range(n), 3)))
+    def calc_e3(s, theta):
+        return -s.dot(theta[:n]) - s[:,triplets].prod(2).dot(theta[n:])
+
+    theta = np.random.RandomState(0).normal(size=n+len(triplets), scale=.3)
+    sampler = Metropolis(n, theta, calc_e3, rng=np.random.RandomState(0), iprint=False)
+    sampler.generate_sample_py(20, n_iters=10)
+    assert np.allclose(sampler.E, calc_e3(sampler.sample, theta))
 
 
 #if __name__=='__main__':

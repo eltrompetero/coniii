@@ -1,5 +1,46 @@
 Log for major changes in releases
 
+Unreleased
+----------------------------------------------------
+Removed:
+- The optional Boost C++ extension (coniii.samplers_ext) and the code
+  that used it: BoostIsing, BoostPotts3,
+  samplers.IMPORTED_SAMPLERS_EXT and the generate_*_boost methods.
+  Pairwise Ising and Potts3 models are now always sampled with the
+  nopython (numba) samplers added in v4.1.0, which are about as fast.
+  Installs from the PyPI wheel never had the extension. (#41)
+
+Deprecated:
+- The boost argument of samplers.Metropolis and samplers.Potts3 has no
+  effect, and passing it raises a FutureWarning. (#41)
+
+Changes:
+- boost=False no longer selects the pure-Python methods. Call
+  generate_sample_py or generate_sample_parallel_py instead. This
+  matters for a custom calc_e whose theta has as many elements as the
+  pairwise model (e.g. fields and triplets for n=5): generate_sample
+  treats it as pairwise and does not use calc_e. (#41)
+- Seeded output for pairwise models differs from v4.1.0 on installs
+  that had the extension, and for samplers created with boost=False.
+  Seeded ParallelTempering output is unchanged. (#41)
+- Conditional sampling (generate_cond_sample) always runs in pure
+  Python. On installs that had the extension it is slower, and
+  parallel=True, which was the default there, now raises
+  NotImplementedError. (#41)
+
+Bug fixes:
+- "import coniii" can no longer crash with a segmentation fault under
+  NumPy 2 because of an extension built against the system's Boost
+  packages. (#46)
+
+Testing:
+- Removed the CI job for the C++ extension and its reference samples.
+
+Packaging:
+- Removed setup.py and the C++ sources. The package is now pure Python
+  and is configured only in pyproject.toml.
+
+
 v4.1.0 (Released 2026/11)
 ----------------------------------------------------
 New features:

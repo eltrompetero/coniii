@@ -16,9 +16,7 @@ sphinx:
 python:
   install:
     # Install the package itself (so autodoc can import it) plus the
-    # docs extra (sphinx + sphinx_rtd_theme). The Boost C++ extension is
-    # not built on RTD; samplers.py imports it in a try/except, so the
-    # pure-Python path is used for documentation.
+    # docs extra (sphinx + sphinx_rtd_theme).
     - method: pip
       path: .
       extra_requirements:

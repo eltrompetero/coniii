@@ -115,41 +115,6 @@ default); omit it for the {0, 1} basis. See the `__main__` block at the end of
 
 The top-level names available via `from coniii import *` are listed in `coniii.__all__`.
 
-## Optional C++ samplers
-
-The `Metropolis` and `Potts3` samplers run compiled numba code, which is included in the
-pip package. They also have an optional C++ extension built with Boost.Python, which is
-used instead when it is built. It is about as fast as the numba samplers and will be
-removed in a later release
-([#41](https://github.com/eltrompetero/coniii/issues/41)), so most users don't need it.
-The wheel on PyPI does not include it. To build it, install from source in
-an environment that has the Boost headers and the Boost.Python and Boost.NumPy libraries
-for your Python version:
-
-```bash
-$ git clone https://github.com/eltrompetero/coniii.git
-$ cd coniii
-$ pip install .
-```
-
-The build looks for Boost in the active conda environment, `/usr/include` and
-`/usr/local/include`. If it doesn't find Boost, it installs without the extension and the
-numba samplers are used. To check whether the extension was built, run
-
-```bash
-$ python -c "from coniii import samplers; print(samplers.IMPORTED_SAMPLERS_EXT)"
-```
-
-If your Boost is installed somewhere else, add its include directory to `include_dirs` in
-the `_detect_boost()` function in `setup.py`.
-
-**Known issue ([#46](https://github.com/eltrompetero/coniii/issues/46)):** on Linux,
-building against the system's Boost packages (e.g. Ubuntu's `libboost-python-dev`) links
-the extension to a Boost.NumPy library compiled for NumPy 1.x, and `import coniii` then
-crashes with a segmentation fault under NumPy 2. Install `numpy<2` in that environment,
-or install the wheel from PyPI, which has no extension. Removing the extension will also
-remove this issue.
-
 ## Running the tests
 
 ```bash

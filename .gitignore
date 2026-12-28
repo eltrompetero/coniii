@@ -9,7 +9,7 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Compiled C/C++ extensions (e.g. the optional Boost samplers_ext)
+# Compiled C/C++ extensions
 *.so
 *.pyd
 

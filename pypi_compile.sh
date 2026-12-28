@@ -16,8 +16,7 @@ fi
 find ./ -name *.pyc -exec rm {} \;
 
 # Compile wheels into dist folder and make source available.
-# Metadata is read from pyproject.toml; setup.py only declares the
-# optional Boost C++ extension.
+# Metadata is read from pyproject.toml.
 python -m build
 
 # Rename Linux wheel for upload to PyPI.
@@ -44,22 +43,4 @@ then
     # personal Dropbox-backed clone of eltrompetero.github.io. That
     # path was specific to one machine and has been removed. See
     # DEVREADME for the current publish flow.
-fi
-
-# check if boost module compiled
-has_dirs() {
-  for f do
-    [ -d "$f" ] && return
-  done
-  false
-}
-
-if compgen -G "./build/lib.*/coniii/samplers_ext*.so" > /dev/null; then
-    echo "********************************"
-    echo "Boost module built successfully."
-    echo "********************************"
-else
-    echo "*****************************"
-    echo "Failed to build Boost module."
-    echo "*****************************"
 fi

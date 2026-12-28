@@ -1,18 +1,18 @@
 """Nopython (@njit) Metropolis samplers for pairwise Ising and 3-state Potts models.
 
-The chains match the Boost C++ samplers (cpp/samplers.cpp): one single-site
-update attempt per iteration, an O(n) local energy difference, random or
-systematic site order, and for Potts3 a proposal to one of the other two states
-chosen uniformly. Output differs from the C++ for the same seed because numba
-uses its own random number generator.
+The chains match the Boost C++ samplers that they replaced (cpp/samplers.cpp, last
+included in v4.1.0): one single-site update attempt per iteration, an O(n) local
+energy difference, random or systematic site order, and for Potts3 a proposal to
+one of the other two states chosen uniformly. Output differs from the C++ for the
+same seed because numba uses its own random number generator.
 
 To match the pure-Python samplers, a chain can start from a given state, and
 returns its final state (for chain continuation), the energy of each sample, and
 optionally the energy after every step. Energies follow coniii's convention,
 E = -theta . observables.
 
-Seeding follows the Boost paths: the caller draws seeds from its own
-RandomState and passes them in, so seeded runs are reproducible.
+The caller draws seeds from its own RandomState and passes them in, so seeded
+runs are reproducible.
 
 Workers in the parallel helpers are module-level functions. multiprocess
 pickles them by reference, so each worker imports this module and gets the
@@ -27,7 +27,7 @@ from numba import njit
 
 def coupling_matrix(n, J):
     """Dense symmetric coupling matrix from upper-triangle couplings (row-major, as in
-    the C++ and in Metropolis.theta)."""
+    Metropolis.theta)."""
     Jmat = np.zeros((n, n))
     Jmat[np.triu_indices(n, 1)] = J
     return Jmat + Jmat.T

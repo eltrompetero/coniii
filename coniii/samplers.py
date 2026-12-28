@@ -38,9 +38,8 @@ Public API (see ``__all__``)
     Abstract base class for all samplers.
 :class:`Metropolis`
     Single-spin-flip Metropolis sampler for the Ising model. The
-    workhorse; accelerated by the optional Boost C++ extension
-    (``coniii.samplers_ext``) when it is compiled, otherwise a
-    numba-jitted pure-Python path is used.
+    workhorse; pairwise models use the compiled nopython samplers in
+    :mod:`coniii.njit_samplers`, other energy functions pure Python.
 :class:`WolffIsing`
     Wolff cluster sampler.
 :class:`ParallelTempering`
@@ -66,20 +65,9 @@ from numba.typed import List
 
 from .utils import *
 from . import njit_samplers
-try:
-    from .samplers_ext import BoostIsing, BoostPotts3
-    IMPORTED_SAMPLERS_EXT = True
-except (ModuleNotFoundError, ImportError):
-    # ModuleNotFoundError: the extension was never built (pure-Python install).
-    # ImportError: the extension exists but a runtime dependency (e.g. a Boost
-    # shared library) cannot be loaded. Either way, fall back to pure Python.
-    IMPORTED_SAMPLERS_EXT = False
 
 
-# Public API. BoostIsing / BoostPotts3 are not listed because their
-# availability depends on whether the optional C++ extension compiled.
-# Users who need them should import them directly:
-#     from coniii.samplers_ext import BoostIsing
+# Public API.
 __all__ = [
     'Sampler',
     'Metropolis',
@@ -92,6 +80,17 @@ __all__ = [
 # SWIsing, HamiltonianMC, Heisenberg3DSampler now live in
 # coniii.experimental.samplers (work-in-progress).
 
+
+def _warn_boost(boost):
+    """Warn if the deprecated boost argument was passed to a sampler's constructor."""
+    if boost is None:
+        return
+    msg = ("The boost argument is deprecated and has no effect because the Boost C++ "
+           "extension has been removed.")
+    if not boost:
+        msg += (" To sample with the pure Python methods, which use calc_e, call "
+                "generate_sample_py or generate_sample_parallel_py.")
+    warn(msg, FutureWarning, stacklevel=3)
 
 
 class Sampler():
@@ -412,7 +411,7 @@ class ParallelTempering(Sampler):
 
         self.replicas = []
         for i,b in enumerate(self.beta):
-            self.replicas.append( Metropolis(self.n, self.theta*b, self.calc_e, boost=False, rng=np.random.RandomState(self.rng.randint(2**31-1))) )
+            self.replicas.append( Metropolis(self.n, self.theta*b, self.calc_e, iprint=False, rng=np.random.RandomState(self.rng.randint(2**31-1))) )
             # give each replica an index
             self.replicas[i].index = i
         self.burn_in_replicas()
@@ -436,7 +435,8 @@ class ParallelTempering(Sampler):
 
         def f(args):
             rep, nIters = args
-            rep.generate_sample(1, n_iters=nIters, systematic_iter=True)
+            # pure Python method so that the given calc_e is always used
+            rep.generate_sample_py(1, n_iters=nIters, systematic_iter=True)
             return rep
         pool = pool or Pool()
         self.replicas = pool.map(f, zip(self.replicas, [n_iters]*len(self.replicas)))
@@ -650,12 +650,15 @@ class Metropolis(Sampler):
     def __init__(self, n, theta,
                  calc_e=None,
                  rng=None,
-                 boost=True,
+                 boost=None,
                  iprint=True):
-        """MC sample on Ising model with +/-1 formulation. Uses the Boost library if it
-        is available. Otherwise, pairwise Ising models are sampled with the compiled
-        nopython samplers in njit_samplers, and other energy functions with pure Python
-        methods.
+        """MC sample on Ising model with +/-1 formulation. Pairwise Ising models are
+        sampled with the compiled nopython samplers in njit_samplers, and other energy
+        functions with pure Python methods.
+
+        The model is taken to be pairwise Ising if theta has n + n(n-1)/2 elements. To
+        sample another model that has the same number of parameters, call
+        generate_sample_py or generate_sample_parallel_py, which always use calc_e.
 
         Parameters
         ----------
@@ -666,17 +669,17 @@ class Metropolis(Sampler):
         calc_e : function, None
             Function for calculating the energy of any given state. Of form
             f( states, params ). Only required if theta is not a pairwise Ising model
-            (n fields followed by n(n-1)/2 couplings) or boost is False. For pairwise
-            Ising models, it is filled in when needed.
+            (n fields followed by n(n-1)/2 couplings). For pairwise Ising models, it is
+            filled in if not given.
         rng : np.random.RandomState, None
             Random number generator.
-        boost : bool, True
-            If True, use the Boost library or, if it is unavailable, the nopython
-            samplers. If False, use the pure Python methods.
+        boost : bool, None
+            Deprecated and has no effect. The Boost C++ extension has been removed.
         iprint : bool, True
             If True, print details when code is run.
         """
         
+        _warn_boost(boost)
         assert type(n) is int, "n must be of type int."
         self.n = n
         self.theta = np.asarray(theta, dtype=float)  # int theta gave wrong energies/sampling (#34)
@@ -684,16 +687,9 @@ class Metropolis(Sampler):
         self.rng = rng or np.random.RandomState()
         self._samples = None
         
-        # use boost by default for Ising model
-        if boost and IMPORTED_SAMPLERS_EXT and self.theta.size==(n*(n-1)//2+n):
+        if self.theta.size==(n*(n-1)//2+n):
             if iprint: warn("Assuming that the model is Ising.")
-            # use boost library for fast sampling
-            self.generate_sample = self.generate_sample_boost
-            self.generate_sample_parallel = self.generate_sample_parallel_boost
-            self.generate_cond_sample = self.generate_cond_sample_boost
-        elif boost and self.theta.size==(n*(n-1)//2+n):
-            if iprint: warn("Assuming that the model is Ising.")
-            # Boost not available: use the nopython samplers. Conditional sampling stays
+            # Use the nopython samplers. Conditional sampling stays
             # in Python, which needs calc_e.
             if self.calc_e is None:
                 self.calc_e = define_ising_helper_functions()[0]
@@ -701,47 +697,13 @@ class Metropolis(Sampler):
             self.generate_sample_parallel = self.generate_sample_parallel_njit
             self.generate_cond_sample = self.generate_cond_sample_py
         else:
-            if boost and iprint:
-                warn("Boost C++ implementation not available. Defaulting to slower sampling methods.")
+            if iprint:
+                warn("Model is not pairwise Ising. Defaulting to slower sampling methods.")
             assert not self.calc_e is None
             self.generate_sample = self.generate_sample_py
             self.generate_sample_parallel = self.generate_sample_parallel_py
             self.generate_cond_sample = self.generate_cond_sample_py
 
-    def generate_sample_boost(self,
-                               sample_size,
-                               n_iters=1000,
-                               burn_in=None,
-                               systematic_iter=False):
-        """Generate Metropolis samples using C++ and boost.
-
-        Parameters
-        ----------
-        sample_size : int
-            Number of samples.
-        n_iters : int, 1000
-            Number of Metropolis iterations between samples.
-        burn_in : int, None
-            If not set, will be the same value as n_iters.
-        systematic_iter : bool, False
-            If True, iterate through each element of system by increment index by one. 
-
-        Returns
-        -------
-        ndarray, optional
-            Saved array of energies at each sampling step.
-        """
-        
-        burn_in = burn_in or n_iters
-        assert sample_size>0 and n_iters>-1 and burn_in>-1
-        
-        bsampler = BoostIsing(self.n, self.theta, int(self.rng.randint(0, 2**31-1)))
-        bsampler.generate_sample(sample_size,
-                                 burn_in,
-                                 n_iters,
-                                 systematic_iter)
-        self.sample = bsampler.fetch_sample().astype(int)
-    
     def generate_sample_py(self,
                             sample_size,
                             n_iters=1000,
@@ -895,46 +857,6 @@ class Metropolis(Sampler):
         if saveHistory:
             return history
 
-    def generate_sample_parallel_boost(self,
-                                        sample_size,
-                                        n_iters=1000,
-                                        burn_in=None,
-                                        systematic_iter=False):
-        """Generate samples in parallel. Each replica in self._samples runs on its own thread
-        and a sample is generated every n_iters.
-
-        In order to control the random number generator, we pass in seeds that are samples
-        from the class instance's rng.
-
-        Parameters
-        ----------
-        sample_size : int
-            Number of samples.
-        n_iters : int, 1000
-            Number of iterations between taking a random sample.
-        burn_in : int, None
-            If None, n_iters is used.
-        systematic_iter : bool, False
-            If True, iterate through spins systematically instead of choosing them
-            randomly.
-        """
-        
-        burn_in = burn_in or n_iters
-
-        # Parallel sample. Each thread needs to return sample_size/n_cpus samples.
-        def f(args, n=self.n, multipliers=self.theta):
-            sample_size, seed = args
-            bsampler = BoostIsing(n, multipliers, int(seed))
-            bsampler.generate_sample(sample_size, burn_in, n_iters, systematic_iter)
-            return bsampler.fetch_sample().astype(int)
-        
-        with mp.Pool() as pool:
-            n_cpus = mp.cpu_count()
-            self.sample = np.vstack( list(pool.map(f, zip([int(np.ceil(sample_size/n_cpus))]*n_cpus,
-                                                            self.rng.randint(2**31-1, size=n_cpus)))) )
-
-        self.sample = np.vstack(self.sample)[:sample_size]
-
     def generate_sample_parallel_py(self,
                                      sample_size,
                                      n_iters=1000,
@@ -1061,81 +983,6 @@ class Metropolis(Sampler):
         self.sample = sample.astype(np.int8)
         self._samples = final.astype(int)
         self.E = tuple(final_E)
-
-    def generate_cond_sample_boost(self,
-                                   sample_size,
-                                   fixed_subset,
-                                   burn_in=1000,
-                                   n_iters=1000,
-                                   initial_sample=None,
-                                   systematic_iter=False,
-                                   parallel=True):
-        """Generate samples from conditional distribution (while a subset of the spins are
-        held fixed).
-
-        Parameters
-        ----------
-        sample_size : int
-        fixed_subset : list of duples
-            Each duple is the index of the spin and the value to fix it at. These should
-            be ordered by spin index.
-        burn_in : int, 1000
-            Burn in.
-        n_iters : int, 1000
-        initial_sample : ndarray, None
-            Option to set initial random sample.
-        systematic_iter : bool, False
-            Iterate through spins systematically instead of choosing them randomly.
-        parallel : bool, True
-            If True, use parallelized routine.
-
-        Returns
-        -------
-        ndarray
-            Samples from distribution.
-        ndarray
-            Energy of each sample.
-        """
-        
-        burn_in = burn_in or n_iters
-        assert sample_size>0 and n_iters>-1 and burn_in>-1
-        fixed_subset_ = list(zip(*fixed_subset))
-        assert (np.diff(fixed_subset_[0]) > 0).all()
-        assert frozenset((-1,1)) >= set(fixed_subset_[1])
-
-        # reformat for C++ module, note that Boost still relies on 32-bit ints
-        fixed_subset = list(zip(*fixed_subset))
-        fixed_subset = np.array(fixed_subset[0], dtype=np.int32), np.array(fixed_subset[1], dtype=np.int32)
-        assert (np.diff(fixed_subset[0]) > 0).all()
-        assert frozenset((-1,1)) >= set(fixed_subset[1].tolist())
-       
-        if not parallel:
-            bsampler = BoostIsing(self.n, self.theta, int(self.rng.randint(0, 2**31-1)))
-            bsampler.generate_cond_sample(fixed_subset[0],
-                                          fixed_subset[1],
-                                          sample_size,
-                                          burn_in,
-                                          n_iters,
-                                          systematic_iter)
-            self.sample = bsampler.fetch_sample().astype(int)
-        else:
-            # Parallel sample. Each thread needs to return sample_size/n_cpus samples.
-            def f(args, n=self.n, multipliers=self.theta):
-                sample_size, seed = args
-                bsampler = BoostIsing(n, multipliers, int(seed))
-                bsampler.generate_cond_sample(fixed_subset[0],
-                                              fixed_subset[1],
-                                              sample_size,
-                                              burn_in,
-                                              n_iters,
-                                              systematic_iter)
-                return bsampler.fetch_sample().astype(int)
-            
-            n_cpus = mp.cpu_count()
-            with mp.Pool() as pool:
-                self.sample = np.vstack( list(pool.map(f, zip([int(np.ceil(sample_size/n_cpus))]*n_cpus,
-                                                                self.rng.randint(2**31-1, size=n_cpus)))) )
-            self.sample = np.vstack(self.sample)[:sample_size]
 
     def generate_cond_sample_py(self,
                                 sample_size,
@@ -1388,9 +1235,10 @@ class Potts3(Metropolis):
                  calc_e=None,
                  n_cpus=None,
                  rng=None,
-                 boost=True):
-        """MC sample 3-state Potts model. Uses the Boost library if it is available, and
-        otherwise the compiled nopython samplers in njit_samplers.
+                 boost=None):
+        """MC sample 3-state Potts model with the compiled nopython samplers in
+        njit_samplers. To sample with another energy function, call generate_sample_py or
+        generate_sample_parallel_py, which always use calc_e.
 
         Parameters
         ----------
@@ -1400,17 +1248,16 @@ class Potts3(Metropolis):
             Vector of parameters in Hamiltonian.
         calc_e : function, None
             Function for calculating the energy of any given state. Of form
-            f( states, params ). Only required if boost is False; otherwise, it is
-            filled in when needed.
+            f( states, params ). Filled in if not given.
         n_cpus : int, None
             If None, then will use all available CPUs.
         rng : np.random.RandomState, None
             Random number generator.
-        boost : bool, True
-            If True, use the Boost library or, if it is unavailable, the nopython
-            samplers. If False, use the pure Python methods.
+        boost : bool, None
+            Deprecated and has no effect. The Boost C++ extension has been removed.
         """
         
+        _warn_boost(boost)
         assert type(n) is int, "n must be of type int."
         if type(theta) is np.ndarray:
             assert theta.size==(n*3+n*(n-1)//2)
@@ -1425,102 +1272,13 @@ class Potts3(Metropolis):
         self.rng = rng or np.random.RandomState()
         self._samples = None
         
-        # use boost by default
-        if boost and IMPORTED_SAMPLERS_EXT:
-            # Preserve the RNG draw formerly used to seed self.bsampler so
-            # seeded output of other Potts3 sampling paths is unchanged
-            self.rng.randint(2**31-1)
-
-            # use boost library for fast sampling
-            self.generate_sample = self.generate_sample_boost
-            self.generate_sample_parallel = self.generate_sample_parallel_boost
-        elif boost:
-            # Boost not available: use the nopython samplers, which take theta as one
-            # vector
-            if not type(self.theta) is np.ndarray:
-                self.theta = np.concatenate(self.theta)
-            if self.calc_e is None:
-                self.calc_e = define_potts_helper_functions(3)[0]
-            self.generate_sample = self.generate_sample_njit
-            self.generate_sample_parallel = self.generate_sample_parallel_njit
-        else:
-            if boost:
-                warn("Boost library not available. Defaulting to slower sampling methods.")
-            assert not self.calc_e is None
-            self.generate_sample = self.generate_sample_py
-            self.generate_sample_parallel = self.generate_sample_parallel_py
-
-    def generate_sample_boost(self,
-                              sample_size,
-                              n_iters=1000,
-                              burn_in=None,
-                              systematic_iter=False):
-        """Generate samples by running a single Boost Potts3 sampler. A sample is taken
-        every n_iters.
-
-        A new BoostPotts3 is created on each call, seeded from the class instance's rng,
-        as in generate_sample_parallel_boost.
-
-        Parameters
-        ----------
-        sample_size : int
-            Number of samples.
-        n_iters : int, 1000
-            Number of iterations between taking a random sample.
-        burn_in : int, None
-            If None, n_iters is used.
-        systematic_iter : bool, False
-            If True, iterate through spins systematically instead of choosing them
-            randomly.
-        """
-        burn_in = burn_in or n_iters
-        assert sample_size > 0 and n_iters > -1 and burn_in > -1
-        bsampler = BoostPotts3(self.n, self.theta, int(self.rng.randint(2**31-1)))
-        bsampler.generate_sample(sample_size, burn_in, n_iters, systematic_iter)
-        self.sample = bsampler.fetch_sample().astype(int)
-
-    def generate_sample_parallel_boost(self,
-                                        sample_size,
-                                        n_iters=1000,
-                                        burn_in=None,
-                                        systematic_iter=False):
-        """Generate samples in parallel. Each replica in self._samples runs on its own thread
-        and a sample is generated every n_iters.
-
-        In order to control the random number generator, we pass in seeds that are samples
-        from the class instance's rng.
-
-        Parameters
-        ----------
-        sample_size : int
-            Number of samples.
-        n_iters : int, 1000
-            Number of iterations between taking a random sample.
-        burn_in : int, None
-            If None, n_iters is used.
-        systematic_iter : bool, False
-            If True, iterate through spins systematically instead of choosing them
-            randomly.
-        """
-        
-        burn_in = burn_in or n_iters
-        n_cpus = self.nCpus  # alias
-        assert n_cpus>=2, "Sampler is not set up for multiprocessing, nCpus<=1."
-        assert sample_size>n_cpus, "Parallelization only helps if many samples are generated per thread."
-
-        # Parallel sample. Each thread needs to return sample_size/n_cpus samples.
-        def f(args, n=self.n, multipliers=self.theta):
-            nSamples, seed = args
-            bsampler = BoostPotts3(n, multipliers, int(seed))
-            bsampler.generate_sample(nSamples, burn_in, n_iters, systematic_iter)
-            return bsampler.fetch_sample().astype(int)
-        
-        pool = mp.Pool(n_cpus)
-        self.sample = np.vstack( list(pool.map(f, zip([int(np.ceil(sample_size/n_cpus))]*n_cpus,
-                                                        self.rng.randint(2**31-1, size=n_cpus)))) )
-        pool.close()
-
-        self.sample = np.vstack(self.sample)[:sample_size]
+        # the nopython samplers take theta as one vector
+        if not type(self.theta) is np.ndarray:
+            self.theta = np.concatenate(self.theta)
+        if self.calc_e is None:
+            self.calc_e = define_potts_helper_functions(3)[0]
+        self.generate_sample = self.generate_sample_njit
+        self.generate_sample_parallel = self.generate_sample_parallel_njit
 
     def sample_metropolis(self, sample0, E0,
                           rng=None,

@@ -14,9 +14,6 @@ Project layout
 --------------
 - Package metadata lives in pyproject.toml (PEP 517/518). It is the single source of
   truth; the version is read dynamically from coniii/version.py.
-- setup.py only declares the optional Boost.Python C++ extension
-  (coniii.samplers_ext). If Boost is not found at build time the extension is skipped
-  and the pure-Python samplers are used at runtime.
 
 
 Building and publishing to PyPI
@@ -42,21 +39,6 @@ Documentation (Read the Docs)
 - To build the HTML locally for a preview:
     sphinx-build ./docs/ ./docs/_build/html
 - There is no longer any manual rsync/publish step; do not commit docs/_build/.
-
-
-Notes on the Boost extension
-----------------------------
-- The Boost python and numpy libraries must be on both LIBRARY_PATH and
-  LD_LIBRARY_PATH: the former is used by gcc at compile time, the latter by the program
-  at run time.
-- For compilation they must also be on CPLUS_INCLUDE_PATH. Pointing at the conda
-  environment's include directory usually works; setting the env var explicitly is an
-  alternative.
-- Header paths (e.g. "boost/python/numpy.hpp") must be on the include path. setup.py
-  probes CONDA_PREFIX/include/boost and the system include dirs; extend include_dirs in
-  setup.py if your environment is unusual.
-- An `ld` error means a dynamic-library linking problem. Copy the g++ call and add `-v`
-  to see the detailed link step.
 
 
 Regenerating Ising equation files
